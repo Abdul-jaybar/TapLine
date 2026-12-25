@@ -41,6 +41,13 @@ export function createApp({ config, feed, accounts, oauth, games }: AppDeps) {
 
   const app = new Hono();
 
+  app.onError((err, c) => {
+    // A body that isn't JSON is the caller's mistake, not the server's.
+    if (err instanceof SyntaxError) return c.json({ error: "bad request" }, 400);
+    console.error(err);
+    return c.json({ error: "something went wrong" }, 500);
+  });
+
   app.get("/api/games", (c) => {
     const { games: list, error } = games();
     return c.json({ games: list, error: list.length ? null : error, loading: !list.length && !error });
