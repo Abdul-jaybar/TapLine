@@ -4,9 +4,6 @@ import { EventEmitter } from "node:events";
  * Gemini Prediction Markets: game discovery over REST and live quotes over WebSocket.
  * Everything here is public market data; no API key is needed.
  */
-const REST = process.env.GEMINI_BASE_URL ?? "https://api.gemini.com";
-const WS = process.env.GEMINI_WS_URL ?? "wss://ws.gemini.com";
-
 /** Quotes wider than this are treated as "no market right now". */
 const MAX_SPREAD = 0.1;
 
@@ -120,10 +117,10 @@ export function groupGames(events: RawEvent[]): Game[] {
 const tradable = (g: Game) =>
   g.markets[0]?.contracts.some((c) => isDrawable(c) && (c.bid + c.ask) / 2 > 0.12 && (c.bid + c.ask) / 2 < 0.88) ?? false;
 
-export async function fetchLiveGames(pages = 3, pageSize = 50): Promise<Game[]> {
+export async function fetchLiveGames(rest: string, pages = 3, pageSize = 50): Promise<Game[]> {
   const events: RawEvent[] = [];
   for (let p = 0; p < pages; p++) {
-    const url = `${REST}/v1/prediction-markets/events?status=active&category=Live&limit=${pageSize}&offset=${p * pageSize}`;
+    const url = `${rest}/v1/prediction-markets/events?status=active&category=Live&limit=${pageSize}&offset=${p * pageSize}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`Gemini events -> HTTP ${res.status}`);
     const body = (await res.json()) as { data: RawEvent[] };
@@ -168,13 +165,17 @@ export class Feed extends EventEmitter {
   private retryMs = 1000;
   connected = false;
 
+  constructor(private url: string) {
+    super();
+  }
+
   start() {
     this.setMaxListeners(0);
     this.connect();
   }
 
   private connect() {
-    const ws = new WebSocket(WS);
+    const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => {
       this.connected = true;

@@ -51,8 +51,14 @@ export interface Position {
   status: PositionStatus;
   openedAt: number;
   closedAt?: number;
+  /** Average price per contract over every sale that closed the position. */
   exit?: number;
   pnl?: number;
+  /** Contracts sold so far and the money they brought in. Real orders can fill in parts. */
+  sold?: number;
+  proceeds?: number;
+  /** A sell whose outcome the exchange never confirmed: the limit it was sent with. Settled before selling again. */
+  unsure?: number;
 }
 
 export interface TapRequest {
@@ -80,12 +86,19 @@ export interface Fill {
  * places the same three order types for real.
  */
 export interface Broker {
-  readonly mode: "paper" | "live";
-  /** Buy `quantity` of `side` now at up to `limit`. */
+  readonly mode: AccountMode;
+  /**
+   * Buy up to `quantity` of `side` now at up to `limit`. The fill may be smaller than asked.
+   * Throws TapError when the order definitely did not trade, UnknownFillError when that can't be known.
+   */
   buy(symbol: string, side: Side, quantity: number, limit: number): Promise<Fill>;
-  /** Sell `quantity` of `side` now at `limit` or better. */
+  /** Sell up to `quantity` of `side` now at `limit` or better. Same rules as buy. */
   sell(symbol: string, side: Side, quantity: number, limit: number): Promise<Fill>;
+  /** Contracts of `side` the exchange says the account holds. Only needed by brokers that can be unsure. */
+  held?(symbol: string, side: Side): Promise<number>;
 }
+
+export type AccountMode = "paper" | "sandbox" | "live";
 
 /** Bid/ask for one side, derived from the YES book. A missing side is null. */
 export function sideQuote(q: Pick<Quote, "bid" | "ask">, side: Side): { bid: number | null; ask: number | null } {
@@ -121,6 +134,9 @@ export class PaperBroker implements Broker {
 /** A tap the engine refused; the message is shown to the user. */
 export class TapError extends Error {}
 
+/** The exchange may or may not have traded. Nothing may be assumed, and nothing re-sent, until that is checked. */
+export class UnknownFillError extends Error {}
+
 export interface Limits {
   /** Smallest and largest amount a tap may be set to (to win, or to put in). */
   minAmount: number;
@@ -146,8 +162,11 @@ export const DEFAULT_LIMITS: Limits = {
   maxLeadMs: 60 * 60_000,
 };
 
-/** Plan a tap against a quote. Pure, so the UI's payout labels and the engine agree. */
+/** Real money starts small. The user's own max per square still applies on top. */
+export const LIVE_LIMITS: Limits = { ...DEFAULT_LIMITS, maxAmount: 25, maxCost: 100, maxExposure: 250 };
+
 /**
+ * Plan a tap against a quote. Pure, so the UI's payout labels and the engine agree.
  * Two ways to size a tap:
  *   "win":  `amount` is the profit wanted if the square hits. The move from entry to target is only
  *           cents, so the order is sized up to pay it: quantity = amount / (target - entry). A near
@@ -176,8 +195,15 @@ export function planTap(q: Pick<Quote, "bid" | "ask">, lo: number, hi: number, a
   return { side, entry, target, quantity, cost, multiple: target / entry, profitIfHit: money(quantity * (target - entry)) };
 }
 
+/** Contracts still held in a position. */
+export const remaining = (p: Position) => round(p.quantity - (p.sold ?? 0), 2);
+
 export class Account {
   positions: Position[] = [];
+  /** Set when a buy's outcome is unknown: no new taps until someone has looked. */
+  halted: string | null = null;
+  /** Positions with a sale already queued, so a burst of quotes can't queue it many times over. */
+  private settling = new Set<string>();
   /** Serialises trades so two taps can't both pass the balance check. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -194,7 +220,7 @@ export class Account {
   }
 
   exposure() {
-    return money(this.positions.filter((p) => p.status === "open").reduce((s, p) => s + p.cost, 0));
+    return money(this.positions.filter((p) => p.status === "open").reduce((s, p) => s + remaining(p) * p.entry, 0));
   }
 
   private run<T>(fn: () => Promise<T>): Promise<T> {
@@ -206,6 +232,7 @@ export class Account {
   tap(req: TapRequest, now = Date.now()): Promise<Position> {
     return this.run(async () => {
       const L = this.limits;
+      if (this.halted) throw new TapError(this.halted);
       if (req.mode !== "win" && req.mode !== "size") throw new TapError("unknown amount mode");
       if (!(req.amount >= L.minAmount && req.amount <= L.maxAmount)) {
         throw new TapError(`amount must be $${L.minAmount} to $${L.maxAmount}`);
@@ -227,7 +254,16 @@ export class Account {
         throw new TapError(`open positions are capped at $${L.maxExposure}`);
       }
 
-      const fill = await this.broker.buy(req.symbol, plan.side, plan.quantity, plan.entry);
+      let fill: Fill;
+      try {
+        fill = await this.broker.buy(req.symbol, plan.side, plan.quantity, plan.entry);
+      } catch (err) {
+        if (err instanceof UnknownFillError) {
+          this.halted = "Gemini didn't confirm your last order. Check your positions on Gemini before trading here again.";
+          throw new TapError(this.halted);
+        }
+        throw err;
+      }
       const cost = money(fill.price * fill.quantity);
       this.balance = money(this.balance - cost);
       const p: Position = {
@@ -253,14 +289,57 @@ export class Account {
   }
 
   private async settle(p: Position, status: PositionStatus, limit: number, now: number) {
-    const fill = await this.broker.sell(p.symbol, p.side, p.quantity, limit);
-    if (p.status !== "open") return;
-    p.status = status;
-    p.exit = fill.price;
-    p.closedAt = now;
-    p.pnl = money(fill.quantity * (fill.price - p.entry));
+    if (p.status !== "open") return; // an earlier sale in the queue already closed it
+    if (p.unsure !== undefined && (await this.resolveUnsure(p, status, now))) return;
+    let fill: Fill;
+    try {
+      fill = await this.broker.sell(p.symbol, p.side, remaining(p), limit);
+    } catch (err) {
+      if (err instanceof UnknownFillError) p.unsure = limit;
+      throw err;
+    }
+    this.book(p, fill, status, now);
+  }
+
+  /** Record a sale. The position closes once every contract is sold; a part fill leaves the rest open. */
+  private book(p: Position, fill: Fill, status: PositionStatus, now: number) {
+    p.sold = round((p.sold ?? 0) + fill.quantity, 2);
+    p.proceeds = money((p.proceeds ?? 0) + fill.quantity * fill.price);
     this.balance = money(this.balance + fill.quantity * fill.price);
+    if (remaining(p) < 0.01) {
+      p.status = status;
+      p.exit = money(p.proceeds / p.sold);
+      p.closedAt = now;
+      p.pnl = money(p.proceeds - p.quantity * p.entry);
+    }
     this.onChange(p, this);
+  }
+
+  /**
+   * Work out what happened to an unconfirmed sell by comparing what the exchange says is held with
+   * what the open positions add up to. Anything missing was sold, at the limit or better.
+   * Returns true if that closed the position.
+   */
+  private async resolveUnsure(p: Position, status: PositionStatus, now: number) {
+    if (!this.broker.held) throw new TapError("can't check that position right now");
+    const held = await this.broker.held(p.symbol, p.side);
+    const expected = this.positions
+      .filter((x) => x.status === "open" && x.symbol === p.symbol && x.side === p.side)
+      .reduce((s, x) => s + remaining(x), 0);
+    const gone = Math.min(remaining(p), round(Math.max(0, expected - held), 2));
+    const limit = p.unsure!;
+    p.unsure = undefined;
+    if (gone >= 0.01) this.book(p, { price: Math.max(limit, 0.01), quantity: gone }, status, now);
+    return p.status !== "open";
+  }
+
+  /** Queue a sale unless one is already waiting. A failure is retried by the next quote or sweep. */
+  private queueSettle(p: Position, status: PositionStatus, limit: number, now: number) {
+    if (this.settling.has(p.id)) return;
+    this.settling.add(p.id);
+    void this.run(() => this.settle(p, status, limit, now))
+      .catch(() => {})
+      .finally(() => this.settling.delete(p.id));
   }
 
   /** Call on every quote: fills resting sells the market has reached. */
@@ -271,7 +350,7 @@ export class Account {
       if (bid === null) continue;
       if (bid > p.best) p.best = bid;
       if (bid >= p.target - 1e-9) {
-        void this.run(() => this.settle(p, "won", p.target, now)).catch(() => {});
+        this.queueSettle(p, "won", p.target, now);
       }
     }
   }
@@ -289,7 +368,7 @@ export class Account {
       const q = this.quoteOf(p.symbol);
       const gapped = !q || q.bid === null || q.ask === null || q.ask - q.bid > 0.1;
       if (gapped && now < p.deadline + EXIT_GRACE_MS) continue;
-      void this.run(() => this.settle(p, "expired", 0, now)).catch(() => {});
+      this.queueSettle(p, "expired", 0, now);
     }
   }
 

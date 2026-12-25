@@ -6,6 +6,7 @@
     "test": "tsx --test test/*.test.ts",
     "dev": "tsx watch src/server/index.ts",
     "start": "tsx src/server/index.ts",
+    "start:env": "tsx --env-file=.env src/server/index.ts",
     "typecheck": "tsc"
   },
   "repository": {
