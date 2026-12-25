@@ -148,7 +148,6 @@ button.row:hover { background: rgb(var(--accent-rgb) / .07); }
   .stats { grid-template-columns: 1fr 1fr; }
   .joinbar { left: 10px; right: 10px; bottom: 10px; }
   .views button { padding: 7px 10px; font-size: 15px; }
-  .views em { display: none; }
   body[data-view="game"] .views { display: none; }
   .custom input { width: 62px; }
   .controls { padding-left: 12px; padding-right: 12px; gap: 8px; flex-wrap: wrap; overflow: visible; }
@@ -179,7 +178,6 @@ button.row:hover { background: rgb(var(--accent-rgb) / .07); }
 .views button { padding: 8px 14px; border-radius: 999px; color: var(--muted); font-weight: 600; font-size: 16px; white-space: nowrap; }
 .views button:hover { color: var(--ink); }
 .views button[aria-current="page"] { color: var(--ink); background: var(--glass-strong); box-shadow: inset 0 -2px 0 var(--accent); }
-.views em { font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-left: 4px; }
 body:not([data-view="game"]) #gameBtn { display: none; }
 .game-btn .caret { font-size: 13px; font-weight: 600; padding-left: 4px; border-left: 1px solid var(--edge); margin-left: 4px; }
 
@@ -192,7 +190,6 @@ body[data-view="lobby"] #lobby, body[data-view="summary"] #summary, body[data-vi
 .view h1 { font-family: "Barlow Condensed", sans-serif; font-style: italic; font-weight: 700; text-transform: uppercase; font-size: 44px; line-height: 1; margin: 8px 0 8px; letter-spacing: .01em; text-wrap: balance; }
 .view h2 { font-size: 19px; margin: 28px 0 10px; }
 .lede { color: var(--muted); margin: 0 0 22px; max-width: 60ch; font-size: 18px; }
-.soon { font-family: "Barlow Semi Condensed", sans-serif; font-style: normal; font-size: 14px; letter-spacing: .06em; vertical-align: middle; padding: 4px 10px; border-radius: 999px; background: rgb(var(--accent-rgb) / .16); color: var(--accent); border: 1px solid rgb(var(--accent-rgb) / .5); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
 .card { text-align: left; padding: 16px 18px; border-radius: 18px; display: flex; flex-direction: column; gap: 12px; transition: transform .12s, border-color .12s; }
@@ -236,13 +233,20 @@ body:not([data-view="lobby"]) .joinbar { display: none; }
 .ghost-btn:hover { color: var(--ink); border-color: rgb(255 255 255 / .3); }
 .ghost-btn[hidden] { display: none; }
 
-.board { position: relative; border-radius: 18px; padding: 8px 18px; max-width: 640px; }
-.board-row { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-bottom: 1px solid rgb(255 255 255 / .07); opacity: .5; }
-.board-row:nth-last-child(2) { border-bottom: 0; }
-.board-row span { width: 22px; color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
-.board-row i { height: 12px; border-radius: 6px; background: rgb(255 255 255 / .12); }
-.board-row i.short { width: 64px; margin-left: auto; }
-.board-cover { position: absolute; inset: 0; display: grid; place-items: center; font-family: "Barlow Condensed", sans-serif; font-style: italic; font-weight: 700; font-size: 34px; text-transform: uppercase; letter-spacing: .04em; background: rgb(8 6 5 / .55); border-radius: 18px; }
+.board-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; max-width: 640px; margin-bottom: 12px; }
+.board-share { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; font-weight: 600; cursor: pointer; }
+.board-share input { accent-color: var(--accent); width: 18px; height: 18px; }
+.board { list-style: none; margin: 0; border-radius: 18px; padding: 4px 18px; max-width: 640px; }
+.board .none { padding: 26px 0; text-align: center; color: var(--muted); }
+.board-row { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; column-gap: 12px; padding: 12px 0; border-bottom: 1px solid rgb(255 255 255 / .07); }
+.board-row:last-child { border-bottom: 0; }
+.board-row .place { grid-row: 1 / 3; color: var(--muted); font-weight: 700; font-size: 20px; font-variant-numeric: tabular-nums; }
+.board-row .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-row .sub { grid-column: 2; color: var(--muted); font-size: 14px; }
+.board-row b { grid-column: 3; grid-row: 1 / 3; font-size: 19px; font-variant-numeric: tabular-nums; }
+.board-row b.pos { color: var(--win); } .board-row b.neg { color: var(--loss); }
+.board-row.me .name { color: var(--accent); }
+.board + .fine { max-width: 640px; margin-top: 12px; }
 
 /* custom amount beside the quick amounts */
 .custom { display: flex; align-items: center; gap: 2px; padding: 0 12px; height: 40px; border-radius: 999px; color: var(--muted); font-weight: 600; }
@@ -359,6 +363,8 @@ input { -webkit-user-select: text; user-select: text; }
 .msg { font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; animation: msgIn .2s ease-out; }
 .msg b { color: #ffb27d; font-weight: 700; margin-right: 6px; }
 .msg.mine b { color: var(--accent); }
+.msg .who { color: #ffb27d; font-weight: 700; margin-right: 6px; }
+.msg .who:hover { text-decoration: line-through; }
 .msg.hit { padding: 6px 10px; border-radius: 10px; background: rgb(74 222 128 / .1); border: 1px solid rgb(74 222 128 / .3); }
 .msg.hit span { color: var(--win); font-weight: 700; }
 .msg.old { opacity: .62; }
@@ -374,3 +380,11 @@ input { -webkit-user-select: text; user-select: text; }
   .chat { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; height: min(52%, 400px); }
   @keyframes chatIn { from { opacity: 0; transform: translateY(20px); } }
 }
+
+/* ---------- real accounts ---------- */
+.signin { padding: 8px 14px; border-radius: 999px; font-weight: 600; font-size: 15px; white-space: nowrap; }
+.signin[hidden] { display: none; }
+body[data-money="sandbox"] .wallet .mode { background: rgb(255 209 102 / .18); color: #ffd166; }
+body[data-money="live"] .wallet .mode { background: var(--loss); color: #fff; }
+#realOk { width: 100%; margin-top: 14px; }
+@media (max-width: 560px) { .signin { padding: 7px 10px; font-size: 13px; } }

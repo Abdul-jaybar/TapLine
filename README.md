@@ -20,9 +20,9 @@ Gemini contracts settle at the end of the game, not in 30 seconds, so a box is a
 
 | You tap | Orders |
 |---|---|
-| A box above the line | Buy YES now, rest a sell at the box's near edge. Hit when the YES bid reaches it |
-| A box below the line | Buy NO now, rest a sell where YES falls to the box's near edge. Hit when the YES ask falls to it |
-| The deadline passes | Cancel the resting sell, exit at the market |
+| A box above the line | Buy YES now, sell at the box's near edge. Hit when the YES bid reaches it |
+| A box below the line | Buy NO now, sell where YES falls to the box's near edge. Hit when the YES ask falls to it |
+| The deadline passes | Sell at the market |
 
 The amount you pick ($1, $5, $10, $25 or a custom amount) can mean one of two things, switched with the Win / Size / 1.0x toggle:
 
@@ -46,9 +46,11 @@ npm start
 
 Open http://localhost:8787. No API key is needed: market data is public and orders are paper-filled.
 
+To place real orders, see [Real orders](#real-orders).
+
 ### Hosted version (no server)
 
-`public/` also runs on its own as a static site, which is how it's hosted on Vercel (`vercel.json`). With no TapLine server to talk to, the page connects to Gemini's public market data directly from the browser and runs the paper engine itself (`public/local.js`), keeping the paper account in that browser's storage. Real orders will need the server, because an API secret can't live in a browser.
+`public/` also runs on its own as a static site, which is how it's hosted on Vercel (`vercel.json`). With no TapLine server to talk to, the page connects to Gemini's public market data directly from the browser and runs the paper engine itself (`public/local.js`), keeping the paper account in that browser's storage. Real orders need the server, because an API secret can't live in a browser.
 
 ```bash
 npm test
@@ -59,8 +61,9 @@ npm test
 - **Lobby**: the start screen. Pick a live game and press Join. Cards are tagged LIVE, CLOSING (priced but all but decided) or NO PRICE (can't be joined).
 - **Game**: the grid. "Change" in the header goes back to the lobby; open positions keep running.
 - **Summary**: balance, net profit, hit rate, won on hits, lost on misses, best streak, badges and recent results, from your most recent 200 squares.
-- **Leaderboard**: a "coming soon" placeholder. Nothing is ranked yet.
-- **Chat**: a live chat room for each game, opened from the Chat button. It runs on Supabase Realtime broadcast (`public/chat.js`) with no database: messages go browser to browser, and someone already in the room sends recent messages to a newcomer. It shows how many people are in the room, can post your hits automatically ("Post my hits here"), and shows other people's hits as a small toast while the chat is closed. Names are random (e.g. QuickOtter55) and can be changed. Messages are plain text, at most 200 characters, one per 1.2 s. There is no moderation or sign-in yet, and only the publishable browser key is in the code.
+- **Leaderboard**: everyone in the same game right now, ranked by profit or by hit rate (at least 5 squares). Scores travel over the game's chat room, so there is no database. Each one is reported by that player's own browser, so it is a friendly board and not proof of anything. Only paper results are shared, and "Show me here" turns yours off.
+- **Chat**: a live chat room for each game, opened from the Chat button. It runs on Supabase Realtime broadcast (`public/chat.js`) with no database: messages go browser to browser, and someone already in the room sends recent messages to a newcomer. It shows how many people are in the room, can post your hits automatically ("Post my hits here"), and shows other people's hits as a small toast while the chat is closed. Names are random (e.g. QuickOtter55) and can be changed. Messages are plain text, at most 200 characters, one per 1.2 s. Only the publishable browser key is in the code.
+  - **Rules** (`public/moderate.js`): links, emails, phone numbers and slurs are refused, swearing is starred out, and each person is limited to 5 messages per 10 seconds. With no chat server, every browser checks what it sends and again what it receives, so a modified page can't get around them for anyone else. Click a name to hide that person. There is no way to report or ban someone.
 
 ## Status
 
@@ -72,11 +75,42 @@ npm test
 | Tile animations, win and miss effects, sounds, vibration | Working. Sounds are synthesized in the browser and can be muted. Vibration works on Android; iPhones don't support it in the browser |
 | Live moves from the rest of the game | Working: every 1¢ move in the game's main markets shows as a pill you can tap to jump to |
 | Tap engine (entry, target, deadline, limits) | Working, covered by `npm test` |
-| Order fills | Paper: filled at the live best bid/ask, starting balance $10,000 |
-| Real Gemini orders | Not built yet. `Broker` in `engine.ts` is the interface to implement |
-| Log in with Gemini (OAuth) | Not built yet |
+| Leaderboard and chat rules | Working, covered by `npm test` |
+| Order fills | Paper by default: filled at the live best bid/ask, starting balance $10,000 |
+| Real Gemini orders | Built, off by default. Tested against a stand-in for Gemini's API, **not yet against Gemini itself** |
+| Sign in with Gemini (OAuth) | Built, tested the same way. Needs an OAuth app registered with Gemini |
 
 Paper fills ignore order-book depth and fees, so real results will be somewhat worse than paper results.
+
+## Real orders
+
+Off unless you turn them on. Copy `.env.example` to `.env`, fill it in, then:
+
+```bash
+npm run start:env
+```
+
+| `TAPLINE_ORDERS` | What happens |
+|---|---|
+| `paper` (default) | Pretend money. Keys in the environment are ignored |
+| `sandbox` | Real orders on Gemini's sandbox, with test funds. Start here |
+| `live` | Real money. Also needs `TAPLINE_LIVE_CONFIRMATION=I_ACCEPT_REAL_LOSSES` |
+
+There are two ways to connect an account:
+
+- **Your own API key** (Trader role). There is no sign-in, so the server only listens on this computer.
+- **An OAuth app**, so each visitor signs in to their own Gemini account. Anyone not signed in stays on paper. Tokens are kept in the server's memory only.
+
+You have to accept Gemini's Prediction Markets terms on Gemini yourself. TapLine checks, and won't trade until you have.
+
+How orders behave (`src/server/broker.ts`):
+
+- Every order is an immediate-or-cancel limit at the price you saw. Nothing is left resting on Gemini, so nothing can fill after TapLine stops.
+- **That also means TapLine has to be running to sell.** If the server stops, open squares stay open on Gemini. They are saved in `.data/` and picked up at the next start (or the next sign-in from the same browser), and you can always close them on Gemini.
+- An order is sent once. If the reply is lost, TapLine looks for the order in your history instead of sending it again. If it can't tell whether a buy went through, it stops taking taps and says so.
+- Part fills are handled: the rest of the position stays open until it is sold.
+
+Real accounts have tighter limits: $25 per tap, $100 per square, $250 in open squares (`LIVE_LIMITS`). Profit shown per square leaves out Gemini's fees; the balance comes from Gemini and includes them.
 
 ## Safety limits
 
@@ -92,10 +126,15 @@ Ambient motion (drifting motes, the light running along the line, the sweep acro
 
 - `src/server/gemini.ts`: game discovery (REST) and the live quote feed (WebSocket)
 - `src/server/engine.ts`: the tap engine and paper broker
-- `src/server/index.ts`: HTTP API and the per-browser event stream
+- `src/server/broker.ts`: real orders on Gemini
+- `src/server/oauth.ts`: sign in with Gemini
+- `src/server/accounts.ts`: which account a browser trades with, and saving real positions
+- `src/server/config.ts`: settings from the environment, and the checks on them
+- `src/server/app.ts`: HTTP API and the per-browser event stream; `index.ts` starts it
 - `public/`: the grid UI (plain JavaScript on a canvas, no build step)
 - `public/local.js`: the browser-only backend used when there is no server
-- `test/engine.test.ts`: engine tests
+- `public/scores.js`, `public/moderate.js`: leaderboard maths and chat rules
+- `test/`: tests, with `fake-gemini.ts` standing in for Gemini's private API
 
 ## Demo video
 

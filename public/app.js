@@ -1,4 +1,5 @@
 import { createChat } from "/chat.js";
+import { MIN_FOR_RATE, rank, scoreFor } from "/scores.js";
 
 // TapLine client: a live odds line on a grid of tappable squares.
 // A square is a 1-cent price range and a deadline (its column's right edge).
@@ -58,6 +59,7 @@ const state = {
   fx: [], over: [], marks: [], trail: [], ripples: [],
   shake: 0, flash: 0, flashColor: GREEN, headKick: 0,
   streak: 0, lastTick: 0, lastBeat: 0,
+  real: null, // "sandbox" or "live" when taps place real orders
   source: null, sound: store.get("tapline.sound") !== "off",
 };
 const now = () => Date.now() + state.clockSkew;
@@ -127,7 +129,7 @@ const buzz = (p) => { try { navigator.vibrate?.(p); } catch {} };
 async function api(path, body) {
   const res = await fetch(path, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sid, ...body }) } : undefined);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "request failed");
+  if (!res.ok) throw Object.assign(new Error(data.error || "request failed"), { data });
   return data;
 }
 
@@ -150,7 +152,8 @@ let backend = serverBackend;
 async function pickBackend() {
   try {
     const res = await fetch("/api/account?sid=" + sid);
-    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) return;
+    // Any JSON answer means there is a server, even if it can't open the account right now.
+    if ((res.headers.get("content-type") ?? "").includes("json")) return;
   } catch {}
   backend = (await import("./local.js")).createLocalBackend();
 }
@@ -201,8 +204,10 @@ function sizeFor(plan) {
   const raw = state.mode === "win" ? state.win / (plan.target - plan.entry) : state.win / plan.entry;
   const qty = Math.floor(raw * 100) / 100;
   const cost = qty * plan.entry;
-  return { qty, cost, win: qty * (plan.target - plan.entry), ok: cost <= state.maxCost + 1e-9 && cost <= state.balance + 1e-9 && qty >= 0.01 };
+  return { qty, cost, win: qty * (plan.target - plan.entry), ok: cost <= capNow() + 1e-9 && cost <= state.balance + 1e-9 && qty >= 0.01 };
 }
+/** The most one square may cost: the user's own cap, or the account's if that is lower. */
+const capNow = () => Math.min(state.maxCost, state.limits?.maxCost ?? Infinity);
 const winOf = (p) => Math.round(p.quantity * (p.target - p.entry) * 100) / 100;
 
 /** The price this position could sell at right now, in its own side's terms. */
@@ -551,7 +556,7 @@ function draw(frame) {
         if (pressed) { ctx.strokeStyle = `rgba(${ACCENT},0.8)`; ctx.lineWidth = 1.5; rr(ctx, cx - CELL_W / 2 + 1.5, cy - CELL_H / 2 + 1.5, CELL_W - 3, CELL_H - 3, rad + 4); ctx.stroke(); }
         ctx.restore();
         const sz = sizeFor(plan);
-        const over = sz.cost > state.maxCost + 1e-9;
+        const over = sz.cost > capNow() + 1e-9;
         const gain = sz.ok ? "Win " + fmtAmt(Math.round(sz.win * 100) / 100) : over ? "Over max" : "Too much";
         const costTxt = (state.mode === "win" ? "costs " : "puts in ") + fmtAmt(Math.round(sz.cost * 100) / 100);
         const cost = sz.cost;
@@ -938,9 +943,10 @@ canvas.addEventListener("pointerup", async (e) => {
   const sz = sizeFor(box.plan);
   if (!sz.ok) {
     sfx.deny(); buzz(20);
-    toast(sz.cost > state.maxCost + 1e-9 ? `That square needs ${fmtAmt(Math.ceil(sz.cost))}. Your max per square is ${fmtAmt(state.maxCost)}.` : `That square needs ${fmtAmt(Math.ceil(sz.cost))}, more than your balance.`, "err");
+    toast(sz.cost > capNow() + 1e-9 ? `That square needs ${fmtAmt(Math.ceil(sz.cost))}. The max per square is ${fmtAmt(capNow())}.` : `That square needs ${fmtAmt(Math.ceil(sz.cost))}, more than your balance.`, "err");
     return;
   }
+  if (state.real && !realOk) { askReal(); return; } // the square moves on while they read; they tap again
   state.ghosts.set(key, { bornAt: performance.now(), win: Math.round(sz.win * 100) / 100, cost: sz.cost, multiple: box.plan.multiple });
   sfx.tap(box.plan.multiple); buzz(12); tapFx(box);
   try {
@@ -960,6 +966,7 @@ function upsertPosition(p) {
   if (i === -1) state.positions.push(p);
   else state.positions[i] = { ...state.positions[i], ...p };
   renderPositions();
+  shareScore();
   if (state.view === "summary") renderSummary();
 }
 
@@ -1022,7 +1029,7 @@ function flushResults() {
     sfx.win(state.streak, big); buzz(big ? [25, 40, 25, 40, 60] : [20, 40, 40]);
     state.marks.push({ symbol: lead.symbol, t: now(), price: lead.side === "yes" ? lead.lo : lead.hi, text: fmtSigned(total) });
     toast(wins.length > 1 ? `${wins.length} squares hit · won ${fmtMoney(total)}` : `You won ${fmtMoney(total)}`, "win");
-    if (chatShare) chat.send(`hit ${fmtSigned(total)} on ${lead.label ?? state.contract?.label ?? "a square"} ${cents(lead.side === "yes" ? lead.lo : lead.hi)}`, "hit");
+    if (chatShare && !state.real) chat.send(`hit ${fmtSigned(total)} on ${lead.label ?? state.contract?.label ?? "a square"} ${cents(lead.side === "yes" ? lead.lo : lead.hi)}`, "hit");
   }
   if (rest.length) {
     const total = sum(rest);
@@ -1177,7 +1184,7 @@ function selectMarket(m) {
   state.market = m;
   selectContract(quoted[0] ?? m.contracts[0]);
 }
-function selectGame(g) { state.game = g; selectMarket(g.markets[0]); chat.join(g.id); }
+function selectGame(g) { state.game = g; selectMarket(g.markets[0]); chat.join(g.id); shareScore(); }
 
 // ---------- live chat, one room per game ----------
 let chatOpen = false, chatUnread = 0, chatShare = store.get("tapline.chatShare") !== "off", lastSocial = 0;
@@ -1189,7 +1196,12 @@ const chat = createChat({
     list.querySelector(".chat-empty")?.remove();
     const el = document.createElement("div");
     el.className = "msg" + (m.kind === "hit" ? " hit" : "") + (mine ? " mine" : "") + (fromHistory ? " old" : "");
-    const who = document.createElement("b"); who.textContent = mine ? "You" : m.name;
+    el.dataset.from = m.from;
+    const who = document.createElement(mine ? "b" : "button"); who.textContent = mine ? "You" : m.name;
+    if (!mine) {
+      who.className = "who"; who.title = `Hide ${m.name}`; who.setAttribute("aria-label", `Hide messages from ${m.name}`);
+      who.onclick = () => hidePerson(m);
+    }
     const body = document.createElement("span"); body.textContent = m.text;
     el.append(who, body);
     // History can arrive out of order: place by time.
@@ -1208,6 +1220,8 @@ const chat = createChat({
     }
   },
   onPeople(people) {
+    room = people;
+    if (state.view === "leaderboard") renderBoard();
     const el = $("chatPeople");
     el.querySelector("span").textContent = people.length ? `${people.length} here now` : el.classList.contains("live") ? "Just you so far" : "Connecting…";
   },
@@ -1217,6 +1231,82 @@ const chat = createChat({
     if (s !== "live") el.querySelector("span").textContent = s === "offline" ? "Chat offline. Retrying…" : "Connecting…";
   },
 });
+function hidePerson(m) {
+  if (!confirm(`Hide everything ${m.name} says for the rest of this visit?`)) return;
+  chat.mute(m.from);
+  for (const el of $("chatList").querySelectorAll(`[data-from="${CSS.escape(m.from)}"]`)) el.remove();
+  if (!$("chatList").children.length) $("chatList").append(chatEmpty());
+}
+
+// ---------- leaderboard: everyone in this game's room, ranked here ----------
+let room = [], boardBy = store.get("tapline.boardBy") === "rate" ? "rate" : "pnl", boardShare = store.get("tapline.board") !== "off";
+/** Only paper results are ever shared; what someone does with real money is theirs. */
+function shareScore() {
+  const s = state.game && boardShare && !state.real ? scoreFor(state.positions, state.game.id) : null;
+  chat.setScore(s?.decided ? s : null);
+}
+function renderBoard() {
+  seg($("boardBy"), ["pnl", "rate"], (v) => ({ pnl: "Profit", rate: "Hit rate" }[v]), () => boardBy, (v) => { boardBy = v; store.set("tapline.boardBy", v); renderBoard(); });
+  $("boardShare").checked = boardShare && !state.real; $("boardShare").disabled = !!state.real;
+  $("boardNote").textContent = !state.game ? "Join a game to see who else is playing it."
+    : `${state.game.title}: everyone in the game right now, by ${boardBy === "pnl" ? "profit" : `hit rate (at least ${MIN_FOR_RATE} squares)`}.`;
+  const rows = state.game ? rank(room, boardBy) : [];
+  const board = $("board");
+  if (!rows.length) {
+    const li = document.createElement("li"); li.className = "none";
+    li.textContent = !state.game ? "Pick one in the lobby." : "No scores yet. Finish a square and you're first.";
+    board.replaceChildren(li);
+    return;
+  }
+  board.replaceChildren(...rows.slice(0, 50).map((p) => {
+    const li = document.createElement("li"); li.className = "board-row" + (p.me ? " me" : "");
+    li.innerHTML = '<span class="place"></span><span class="name"></span><span class="sub"></span><b></b>';
+    li.children[0].textContent = p.place;
+    li.children[1].textContent = p.name + (p.me ? " (you)" : "");
+    const pct = p.rate == null ? "" : Math.round(p.rate * 100) + "%";
+    li.children[2].textContent = `${p.score.hits} of ${p.score.decided} hit` + (boardBy === "pnl" && pct ? ` · ${pct}` : "");
+    const main = li.children[3];
+    if (boardBy === "pnl") { main.textContent = fmtSigned(p.score.pnl); main.className = p.score.pnl >= 0 ? "pos" : "neg"; }
+    else main.textContent = pct || "–";
+    return li;
+  }));
+}
+
+// ---------- real accounts ----------
+let realOk = false;
+/** Asked once per visit, before the first tap that would place a real order. */
+function askReal() {
+  const live = state.real === "live";
+  $("realTitle").textContent = live ? "This is real money" : "This is Gemini's test exchange";
+  $("realText").textContent = live
+    ? `Taps place real orders on your Gemini account. You can lose what you put in. Each square can cost up to ${fmtMoney(capNow())}, and at most ${fmtMoney(state.limits.maxExposure)} can be in open squares.`
+    : "Taps place orders in Gemini's sandbox, with test funds.";
+  $("realOk").textContent = live ? "Trade with real money" : "Start";
+  $("realOk").onclick = () => { realOk = true; $("realDlg").close(); };
+  $("realDlg").showModal();
+}
+function renderAccount(acct) {
+  state.real = acct.mode && acct.mode !== "paper" ? acct.mode : null;
+  $("mode").textContent = { sandbox: "SANDBOX", live: "LIVE" }[state.real] ?? "PAPER";
+  document.body.dataset.money = state.real ?? "paper";
+  $("summaryNote").textContent = `${{ sandbox: "Gemini sandbox account", live: "Gemini account, real money" }[state.real] ?? "Paper account"}. Covers your most recent 200 squares.`;
+  const btn = $("signIn");
+  btn.hidden = !acct.signIn;
+  btn.textContent = acct.signIn === "in" ? "Sign out" : "Sign in with Gemini";
+  btn.onclick = async () => {
+    if (acct.signIn !== "in") { location.href = "/auth/login"; return; }
+    try { await api("/api/signout", {}); location.reload(); } catch (err) { toast(err.message, "err"); }
+  };
+  if (acct.halted) toast(acct.halted, "err");
+}
+/** After Gemini sends the browser back, say how it went and tidy the address bar. */
+function signInResult() {
+  const r = new URLSearchParams(location.search).get("signin");
+  if (!r) return;
+  history.replaceState(null, "", "/");
+  toast(r === "ok" ? "Signed in with Gemini." : "Sign-in didn't work. Please try again.", r === "ok" ? "win" : "err");
+}
+
 function chatEmpty() {
   const d = document.createElement("div"); d.className = "chat-empty";
   d.textContent = "No messages yet. Say hi to everyone watching this game.";
@@ -1245,7 +1335,9 @@ function initChat() {
   $("chatClose").onclick = () => setChat(false);
   $("chatName").onclick = () => {
     const n = prompt("Your chat name (up to 16 letters or numbers)", chat.name);
-    if (n != null) $("chatName").textContent = chat.setName(n);
+    if (n == null) return;
+    const before = chat.name, now = $("chatName").textContent = chat.setName(n);
+    if (n.trim() && n.trim() !== before && now === before) toast("Try a different name.", "err");
   };
   $("chatForm").onsubmit = (e) => {
     e.preventDefault();
@@ -1320,6 +1412,7 @@ function setView(v) {
   }
   if (v === "lobby") renderLobby();
   if (v === "summary") renderSummary();
+  if (v === "leaderboard") renderBoard();
   if (v === "game") requestAnimationFrame(resize);
   scrollTo(0, 0);
 }
@@ -1477,9 +1570,10 @@ async function init() {
   $("resetBtn").onclick = async () => {
     if (!backend.reset || !confirm("Reset your paper balance and clear your history?")) return;
     const acct = await backend.reset();
-    state.balance = state.balanceShown = acct.balance; state.positions = [];
+    state.balance = state.balanceShown = acct.balance; state.positions = []; shareScore();
     $("balance").textContent = fmtMoney(acct.balance); setStreak(0); renderPositions(); renderSummary();
   };
+  $("boardShare").onchange = (e) => { boardShare = e.target.checked; store.set("tapline.board", boardShare ? "on" : "off"); shareScore(); };
   setView("lobby");
   $("posBtn").onclick = () => { $("posDlg").showModal(); renderPositions(); };
   for (const d of document.querySelectorAll("dialog")) {
@@ -1489,11 +1583,19 @@ async function init() {
   requestAnimationFrame(draw);
 
   await pickBackend();
-  const acct = await backend.account();
+  let acct;
+  try {
+    acct = await backend.account();
+  } catch (err) {
+    // The account couldn't be opened (terms not accepted, Gemini down). Say why; games still show.
+    toast(err.message, "err");
+    acct = { ...err.data, mode: err.data?.orders, balance: 0, positions: [], limits: null };
+  }
   state.balance = state.balanceShown = acct.balance; state.limits = acct.limits;
   $("balance").textContent = fmtMoney(acct.balance);
   state.positions = acct.positions.map((p) => ({ ...p, multiple: p.target / p.entry }));
-  $("mode").textContent = acct.mode === "paper" ? "PAPER" : "LIVE";
+  renderAccount(acct);
+  signInResult();
   renderPositions();
   await loadGames(true);
   setInterval(() => loadGames(false), 120_000);

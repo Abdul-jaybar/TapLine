@@ -18,10 +18,11 @@
   <nav class="views" id="views" aria-label="Sections">
     <button data-view="lobby">Lobby</button>
     <button data-view="summary">Summary</button>
-    <button data-view="leaderboard">Leaderboard <em>Soon</em></button>
+    <button data-view="leaderboard">Leaderboard</button>
   </nav>
   <div class="spacer"></div>
   <span class="session" id="session" hidden></span>
+  <button id="signIn" class="signin glass" hidden>Sign in with Gemini</button>
   <div class="wallet glass" id="wallet"><span class="mode" id="mode">PAPER</span><span id="balance">$0.00</span><span class="delta" id="delta"></span></div>
 </header>
 
@@ -102,16 +103,14 @@
 
 <section class="view" id="leaderboard" aria-label="Leaderboard">
   <div class="view-inner">
-    <h1>Leaderboard <span class="soon">Coming soon</span></h1>
-    <p class="lede">Rankings by profit and hit rate for everyone playing the same game. We're building it.</p>
-    <div class="board glass" aria-hidden="true">
-      <div class="board-row"><span>1</span><i style="width:62%"></i><i class="short"></i></div>
-      <div class="board-row"><span>2</span><i style="width:48%"></i><i class="short"></i></div>
-      <div class="board-row"><span>3</span><i style="width:55%"></i><i class="short"></i></div>
-      <div class="board-row"><span>4</span><i style="width:40%"></i><i class="short"></i></div>
-      <div class="board-row"><span>5</span><i style="width:51%"></i><i class="short"></i></div>
-      <div class="board-cover">Coming soon</div>
+    <h1>Leaderboard</h1>
+    <p class="lede" id="boardNote"></p>
+    <div class="board-bar">
+      <div id="boardBy" class="seg glass" role="group" aria-label="Rank by"></div>
+      <label class="board-share"><input type="checkbox" id="boardShare"> Show me here</label>
     </div>
+    <ol id="board" class="board glass"></ol>
+    <p class="fine">Pretend money only. Each score comes from that player's own browser, so treat it as a friendly board, not an official one.</p>
   </div>
 </section>
 
@@ -121,6 +120,15 @@
     <p>The most one square may cost you. A square that would need more than this can't be tapped, so a small win never ties up a large amount by accident.</p>
     <div id="maxSeg" class="seg glass wrap"></div>
     <p class="fine">In Win mode, squares close to the line need a big position to pay your amount. Zoom out for further squares, which cost less.</p>
+  </div>
+</dialog>
+
+<dialog id="realDlg" class="sheet">
+  <div class="sheet-head"><h2 id="realTitle"></h2><button class="x" data-close aria-label="Close">×</button></div>
+  <div class="sheet-body">
+    <p id="realText"></p>
+    <p class="fine">A square buys at once when you tap it. If it hits or its time runs out, TapLine sells for you, but only while the TapLine server is running.</p>
+    <button id="realOk" class="cta"></button>
   </div>
 </dialog>
 
